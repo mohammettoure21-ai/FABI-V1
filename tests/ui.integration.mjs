@@ -27,7 +27,14 @@ test('Navigateur : conversations sans retour au formulaire, historique lisible e
   await page.goto(origin+'/connexion');await page.getByLabel('Adresse e-mail',{exact:true}).fill('admin@example.test');await page.getByLabel('Mot de passe',{exact:true}).fill('UnMotDePasseFictif123!');
   await page.getByRole('button',{name:/Se connecter/}).click();await page.waitForURL(origin+'/');
   assert.equal(await page.locator('.nav-operations a').count(),2);
+  await db.exec("INSERT INTO properties(reference,name,neighborhood,category,bedrooms,nightly,status) VALUES('UI-DELETE','Appartement à supprimer','Quartier fictif','F2',1,40000,'Disponible')");
   await page.goto(origin+'/appartements');
+  const disposable=page.locator('.property').filter({hasText:'Appartement à supprimer'});
+  await disposable.getByText('Supprimer l’appartement',{exact:true}).click();
+  await disposable.getByRole('button',{name:'Confirmer la suppression',exact:true}).click();
+  await page.getByText('Appartement supprimé',{exact:true}).waitFor();
+  assert.equal(await disposable.count(),0);
+  assert.equal((await db.query("SELECT count(*)::int AS count FROM properties WHERE reference='UI-DELETE'")).rows[0].count,0);
   const apartment=page.locator('.property').filter({hasText:'Appartement de test'});
   await apartment.getByText('Modifier le propriétaire et la gestion',{exact:true}).click();
   await apartment.getByLabel('Nom du propriétaire',{exact:true}).fill('Propriétaire de test');
@@ -54,6 +61,13 @@ test('Navigateur : conversations sans retour au formulaire, historique lisible e
   }
   const bookings=await db.query("SELECT expected_commission::int AS commission FROM reservations WHERE arrival>='2099-01-01' ORDER BY arrival");
   assert.deepEqual(bookings.rows,[{commission:15000},{commission:null}]);
+  await page.goto(origin+'/appartements');
+  await apartment.getByText('Supprimer l’appartement',{exact:true}).click();
+  await apartment.getByRole('button',{name:'Confirmer la suppression',exact:true}).click();
+  await page.getByRole('alert').filter({hasText:/ne peut pas être supprimé|La suppression a échoué/}).waitFor();
+  assert.equal((await db.query("SELECT count(*)::int AS count FROM reservations WHERE property_id=1 AND arrival='2099-01-01'")).rows[0].count,1);
+  assert.equal(await apartment.count(),1);
+
   assert.equal((await db.query("SELECT count(*)::int AS count FROM finance_entries WHERE kind='commission'")).rows[0].count,0);
   await page.goto(origin+'/messages?dest=2#conversation');await page.waitForFunction(()=>document.querySelector('#conversation .conversation-history')?.scrollTop>0);
   assert.equal(await page.locator('.message-compose').getAttribute('open'),null);
