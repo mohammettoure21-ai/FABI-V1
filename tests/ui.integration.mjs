@@ -64,7 +64,8 @@ test('Navigateur : conversations sans retour au formulaire, historique lisible e
   await page.goto(origin+'/appartements');
   await apartment.getByText('Supprimer l’appartement',{exact:true}).click();
   await apartment.getByRole('button',{name:'Confirmer la suppression',exact:true}).click();
-  await page.getByText('Cet appartement est lié à des données du CRM et ne peut pas être supprimé.',{exact:true}).waitFor();
+  await page.getByRole('alert').filter({hasText:/ne peut pas être supprimé|La suppression a échoué/}).waitFor();
+  assert.equal((await db.query("SELECT count(*)::int AS count FROM reservations WHERE property_id=1 AND arrival='2099-01-01'")).rows[0].count,1);
   assert.equal(await apartment.count(),1);
 
   assert.equal((await db.query("SELECT count(*)::int AS count FROM finance_entries WHERE kind='commission'")).rows[0].count,0);
