@@ -6,7 +6,7 @@ import {redirect} from 'next/navigation';
 import {revalidatePath} from 'next/cache';
 import {query,transaction,configured} from '../lib/db.mjs';
 import {verifyPassword,hashPassword,tokenHash,text,integer,dates} from '../lib/security.mjs';
-import {requireStaff,requireManager,requireAdmin} from '../lib/auth';
+import {requireStaff,requireManager,requireAdmin,requireHumanAdmin} from '../lib/auth';
 const dummy=hashPassword(randomBytes(24).toString('hex'));
 const field=(form,key,max)=>text(form.get(key),max);
 function fail(path,message){redirect(path+'?erreur='+encodeURIComponent(message));}
@@ -27,6 +27,27 @@ export async function updatePropertyManagement(form){
  }catch(error){fail('/appartements',error.message==='PROPERTY_NOT_FOUND'?'Appartement introuvable.':'Enregistrement impossible.');}
  revalidatePath('/appartements');
  redirect('/appartements?succes=Informations+de+gestion+enregistrées');
+}
+export async function deleteProperty(form){
+ const user=await requireHumanAdmin();
+ let id;
+ try{id=integer(form.get('property_id'),1,2147483647);}
+ catch{fail('/appartements','Appartement invalide.');}
+ let removed;
+ try{
+  removed=await transaction(async db=>{
+   const {rows}=await db.query('DELETE FROM properties WHERE id=$1 RETURNING reference',[id]);
+   if(rows.length)await recordActivity(db,user.id,'Suppression appartement '+rows[0].reference);
+   return rows.length>0;
+  });
+ }catch(error){
+  fail('/appartements',error.code==='23503'
+   ?'Cet appartement est lié à des données du CRM et ne peut pas être supprimé.'
+   :'La suppression a échoué.');
+ }
+ if(!removed)fail('/appartements','Cet appartement est introuvable.');
+ for(const path of ['/appartements','/','/reservations','/finances','/depenses','/equipe'])revalidatePath(path);
+ redirect('/appartements?succes=Appartement+supprimé');
 }
 export async function saveReservation(form){const user=await requireAdmin();let values;try{const [arrival,departure]=dates(field(form,'arrival',10),field(form,'departure',10));const status=field(form,'status',30),source=field(form,'source',20);if(!['En attente','Confirmée','Annulée'].includes(status)||!['Direct','Airbnb','Booking','Agent','Autre'].includes(source))throw new Error('Statut ou source invalide.');values=[form.get('client_id')?integer(form.get('client_id'),1):null,form.get('property_id')?integer(form.get('property_id'),1):null,arrival,departure,integer(form.get('guests'),1,100),integer(form.get('nightly')),status,source,user.id];const commission=String(form.get('expected_commission')??'').trim();values.push(commission===''?null:integer(commission));}catch(error){fail('/reservations',error.message);}try{await transaction(async db=>{const client=await db.query('SELECT id FROM clients WHERE contact_type=\'client\' AND id=$1 AND ($2<>\'employee\' OR assigned_to=$3)',[values[0],user.role,user.id]);const property=await db.query("SELECT id FROM properties WHERE id=$1 AND status='Disponible' FOR SHARE",[values[1]]);if((values[0]&&!client.rows.length)||(values[1]&&!property.rows.length))throw new Error('INVALID');await db.query('INSERT INTO reservations(client_id,property_id,arrival,departure,guests,nightly,status,source,assigned_to,expected_commission,guest_label,agent_name,property_label) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)',[...values,field(form,'guest_label',120),field(form,'agent_name',120),field(form,'property_label',120)]);await recordActivity(db,user.id,'Création réservation');});}catch(error){fail('/reservations',error.code==='23P01'?'Cet appartement est déjà réservé sur ces dates.':'Vérifiez le client et la disponibilité de l’appartement.');}revalidatePath('/');revalidatePath('/reservations');redirect('/reservations?succes=Réservation+enregistrée');}
 export async function cancelReservation(form){const user=await requireAdmin();let id;try{id=integer(form.get('id'),1);}catch{fail('/reservations','Réservation invalide.');}const remote=await query('SELECT c.active FROM reservations r JOIN calendar_connections c ON c.id=r.calendar_connection_id WHERE r.id=$1 AND ($2<>\'employee\' OR r.assigned_to=$3)',[id,user.role,user.id]);if(remote.rows[0]?.active)fail('/reservations','Modifiez ce séjour sur sa plateforme d’origine, puis synchronisez le calendrier.');await transaction(async db=>{const result=await db.query("UPDATE reservations SET status='Annulée' WHERE id=$1 AND status<>'Annulée' AND ($2<>'employee' OR assigned_to=$3) RETURNING id",[id,user.role,user.id]);if(result.rows.length)await recordActivity(db,user.id,'Annulation réservation '+id);});revalidatePath('/');revalidatePath('/reservations');redirect('/reservations');}
